@@ -54,7 +54,7 @@ def test_settings_normalize_copy_paste_values():
 
 def test_chat_sends_context_system_prompt_and_skips_thoughts(mock):
     mock(lambda request: reply('2NF는 부분 함수 종속을 제거합니다.', thought='internal reasoning'))
-    tutor = Tutor(settings(gemini_thinking_level='LOW'))
+    tutor = Tutor(settings(gemini_thinking_level='HIGH'))
     history = [{'role': 'user', 'content': '정규화가 뭐야?'}, {'role': 'assistant', 'content': '정규화는…'},
                {'role': 'user', 'content': '2NF와 3NF 차이는?'}]
     assert tutor.chat('데이터베이스', history) == '2NF는 부분 함수 종속을 제거합니다.'
@@ -63,14 +63,28 @@ def test_chat_sends_context_system_prompt_and_skips_thoughts(mock):
     assert request.headers['x-goog-api-key'] == KEY and KEY not in str(request.url)
     assert [row['role'] for row in body['contents']] == ['user', 'model', 'user']
     assert '데이터베이스' in body['systemInstruction']['parts'][0]['text']
-    assert body['generationConfig']['thinkingConfig'] == {'thinkingLevel': 'LOW'}
+    assert body['generationConfig']['thinkingConfig'] == {'thinkingLevel': 'HIGH'}
     assert body['generationConfig']['maxOutputTokens'] == 8192
 
 
-def test_thinking_config_omitted_by_default(mock):
+def test_thinking_defaults_to_low_and_can_be_left_to_the_model(mock):
     mock(lambda request: reply('답변'))
     Tutor(settings()).chat('Python', [{'role': 'user', 'content': '질문'}])
+    assert json.loads(mock.requests[-1].content)['generationConfig']['thinkingConfig'] == {'thinkingLevel': 'LOW'}
+    Tutor(settings(gemini_thinking_level='')).chat('Python', [{'role': 'user', 'content': '질문'}])
     assert 'thinkingConfig' not in json.loads(mock.requests[-1].content)['generationConfig']
+
+
+def test_model_without_thinking_level_falls_back_once_and_remembers(mock):
+    def handler(request):
+        if 'thinkingConfig' in json.loads(request.content)['generationConfig']:
+            return error(400, 'Thinking level is not supported for this model.')
+        return reply('기본 설정 답변')
+    mock(handler)
+    tutor = Tutor(settings())
+    assert tutor.chat('Python', [{'role': 'user', 'content': '질문'}]) == '기본 설정 답변'
+    assert tutor.chat('Python', [{'role': 'user', 'content': '다음'}]) == '기본 설정 답변'
+    assert len(mock.requests) == 3  # rejected once, then never sent again
 
 
 def test_assist_adds_action_instruction(mock):
@@ -86,7 +100,7 @@ def test_assist_adds_action_instruction(mock):
     (error(400, 'API key not valid. Please pass a valid API key.', [{'reason': 'API_KEY_INVALID'}]), 'GEMINI_KEY_INVALID', 502),
     (error(403, 'Permission denied'), 'GEMINI_PERMISSION', 502),
     (error(429, f'Quota exceeded for {KEY}'), 'GEMINI_QUOTA', 502),
-    (error(400, "Invalid value at 'generation_config.thinking_config.thinking_level'"), 'GEMINI_BAD_REQUEST', 502),
+    (error(400, "Invalid value at 'contents[0].role'"), 'GEMINI_BAD_REQUEST', 502),
     (error(503, 'The model is overloaded.'), 'GEMINI_UNAVAILABLE', 502),
     (reply('', finish='SAFETY'), 'GEMINI_BLOCKED', 502),
     (httpx.Response(200, json={'promptFeedback': {'blockReason': 'SAFETY'}}), 'GEMINI_BLOCKED', 502),

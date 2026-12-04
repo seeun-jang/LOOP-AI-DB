@@ -286,9 +286,9 @@ LOOP AI는 GitHub 저장소와 연결된 Render Web Service에서 실행됩니�
 | `AI_PROVIDER` | `demo` 또는 `gemini` |
 | `GEMINI_API_KEY` | Gemini API 인증 키 |
 | `GEMINI_MODEL` | Gemini 모델 식별자 |
-| `AI_TIMEOUT_SECONDS` | AI API 응답 제한 시간(기본 60초) |
+| `AI_TIMEOUT_SECONDS` | AI API 응답 제한 시간(기본 90초, 최대 120초) |
 | `GEMINI_MAX_OUTPUT_TOKENS` | 응답 최대 토큰(기본 8192, 사고 토큰 포함) |
-| `GEMINI_THINKING_LEVEL` | 선택: `MINIMAL`/`LOW`/`MEDIUM`/`HIGH` (Gemini 3 이상 모델 전용, 비우면 모델 기본값) |
+| `GEMINI_THINKING_LEVEL` | 사고 깊이 `MINIMAL`/`LOW`/`MEDIUM`/`HIGH`(기본 `LOW`, 빠른 응답). 빈 값이면 모델 기본값. 지원하지 않는 모델은 자동으로 기본값 사용 |
 | `AI_REQUESTS_PER_MINUTE` | 회원 1명당 분당 AI 호출 수 제한(기본 12) |
 | `ACCESS_TOKEN_MINUTES` | 인증 토큰 만료 시간 |
 
@@ -357,10 +357,10 @@ Gemini 요청이 실패하면 데모 응답으로 바꾸지 않고, 관련 DB �
 | `GEMINI_MODEL_NOT_FOUND` | 모델 ID 오타·종료 → `check_gemini.py`로 확인 후 `GEMINI_MODEL` 수정 |
 | `GEMINI_PERMISSION` | 키 프로젝트에서 API 비활성·키 제한 |
 | `GEMINI_QUOTA` | 분당 요청·무료 할당량 초과 → 잠시 후 재시도 |
-| `GEMINI_BAD_REQUEST` | 요청 설정 거부(예: 2.5 모델에 `GEMINI_THINKING_LEVEL` 지정) |
+| `GEMINI_BAD_REQUEST` | 요청 설정 거부(Google 오류 문구가 함께 표시됨) |
 | `GEMINI_TRUNCATED` | 출력 한도 도달 → `GEMINI_MAX_OUTPUT_TOKENS` 증가 또는 사고 수준 낮춤 |
 | `GEMINI_BLOCKED` | 안전 정책 등으로 응답 중단 |
-| `AI_TIMEOUT` | `AI_TIMEOUT_SECONDS` 초과 |
+| `AI_TIMEOUT` | `AI_TIMEOUT_SECONDS` 초과 → `GEMINI_THINKING_LEVEL=LOW`(또는 `MINIMAL`) 확인, 더 빠른 Flash-Lite 모델 고려 |
 | `GEMINI_FORMAT` | 문제·채점 JSON 형식 불일치 |
 
 로그인 후 화면 오른쪽 위 배지가 `/api/ai/status`(모델 메타데이터 조회, 생성 비용 없음)로 키·모델을 확인해 `Gemini 설정 확인 필요`를 표시합니다.

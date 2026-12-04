@@ -223,6 +223,7 @@ def test_static_web_and_headers(environment):
     assert client.get('/database/schema.sql').status_code == 404
     assert "script-src 'self'" in client.get('/').headers['Content-Security-Policy']
     assert client.get('/api/health').headers['Cache-Control'] == 'no-store'
+    assert client.get('/app.js').headers['Cache-Control'] == 'no-cache'
 
 
 def test_sql_crud_script_rolls_back(environment):

@@ -15,11 +15,12 @@ class Settings(BaseSettings):
     ai_provider: Literal['demo', 'gemini'] = 'demo'
     gemini_api_key: str = ''
     gemini_model: str = ''
-    ai_timeout_seconds: int = Field(default=60, ge=1, le=120)
+    ai_timeout_seconds: int = Field(default=90, ge=1, le=120)
     # Thinking tokens count toward this limit on thinking models, so keep headroom.
     gemini_max_output_tokens: int = Field(default=8192, ge=256, le=65536)
-    # Optional: MINIMAL/LOW/MEDIUM/HIGH for Gemini 3+ models only; empty uses the model default.
-    gemini_thinking_level: Literal['', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH'] = ''
+    # Gemini 3+ thinking depth. LOW keeps tutoring answers fast; an empty value uses the
+    # model default. Models without thinkingLevel support fall back automatically.
+    gemini_thinking_level: Literal['', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH'] = 'LOW'
     # Per-user AI calls per minute; bounds cost if a client loops or a user double-clicks.
     ai_requests_per_minute: int = Field(default=12, ge=1, le=120)
 

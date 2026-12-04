@@ -83,6 +83,7 @@ class Tutor:
     def __init__(self, settings):
         self.settings = settings
         self._status_cache = (0.0, None)
+        self._thinking_supported = True
 
     # ---- low-level Gemini call ------------------------------------------------
     def fail(self, code: str, message: str, status: int = 502, http_status=None, detail: str = ''):
@@ -116,7 +117,7 @@ class Tutor:
 
     def generate(self, system: str, history: list[dict], schema=None) -> str:
         config = {'maxOutputTokens': self.settings.gemini_max_output_tokens}
-        if self.settings.gemini_thinking_level:
+        if self.settings.gemini_thinking_level and self._thinking_supported:
             config['thinkingConfig'] = {'thinkingLevel': self.settings.gemini_thinking_level}
         if schema:
             config.update(responseMimeType='application/json', responseJsonSchema=schema)
@@ -140,6 +141,12 @@ class Tutor:
             # One short retry for overload; other errors are not transient.
             if response.status_code in (500, 503) and attempt == 0:
                 time.sleep(1.5)
+                continue
+            if response.status_code == 400 and 'thinkingConfig' in config and 'thinking' in response.text.lower() and attempt == 0:
+                # This model does not accept thinkingLevel: remember it and retry with its default.
+                log.warning('Gemini model %s rejected thinkingLevel; using the model default.', self.settings.gemini_model)
+                self._thinking_supported = False
+                del config['thinkingConfig']
                 continue
             break
         if response.status_code != 200:

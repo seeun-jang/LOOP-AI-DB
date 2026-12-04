@@ -71,6 +71,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             del response.headers['Content-Security-Policy']
         if request.url.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
+        else:
+            # Revalidate with ETag (cheap 304) so browsers never keep an old app.js after a deploy.
+            response.headers['Cache-Control'] = 'no-cache'
         return response
 
     def database():
