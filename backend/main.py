@@ -1,4 +1,5 @@
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from threading import Lock
 from time import monotonic
@@ -14,9 +15,9 @@ from psycopg import Connection, IntegrityError, OperationalError
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool, PoolTimeout
 
-from .ai import Tutor
+from .ai import ASSISTS, Tutor
 from .config import ROOT, Settings
-from .models import (AnswerCreate, DeleteAccount, ExperimentCreate, Login, MessageCreate,
+from .models import (AnswerCreate, AssistCreate, DeleteAccount, ExperimentCreate, Login, MessageCreate,
                      PasswordChange, ProfileUpdate, Register, SessionCreate, SessionUpdate)
 from .security import DUMMY_HASH, password_version, passwords, token_for, verify_password
 
@@ -114,6 +115,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(429, '로그인 시도가 많습니다. 1분 후 다시 시도하세요.', headers={'Retry-After': '60'})
             calls.append(now)
 
+    # Per-user AI call budget (Gemini only): protects the API key's quota and cost.
+    ai_calls = defaultdict(deque)
+    ai_lock = Lock()
+
+    def spend_ai(user, calls=1):
+        if settings.ai_provider != 'gemini':
+            return
+        now = monotonic()
+        with ai_lock:
+            window = ai_calls[user['user_id']]
+            while window and window[0] < now - 60:
+                window.popleft()
+            if len(window) + calls > settings.ai_requests_per_minute:
+                raise HTTPException(429, f'AI 요청이 너무 많습니다(분당 {settings.ai_requests_per_minute}회). 잠시 후 다시 시도하세요.', headers={'Retry-After': '30'})
+            window.extend([now] * calls)
+
+    def context(db, session_id, limit=16):
+        # Bound the context sent to an external provider; stored messages remain intact.
+        return db.execute('SELECT role,content FROM (SELECT message_id,role,left(content,4000) AS content FROM messages '
+                          'WHERE session_id=%s ORDER BY message_id DESC LIMIT %s) h ORDER BY message_id', (session_id, limit)).fetchall()
+
+    def save_turn(db, session_id, question, answer):
+        user_message = db.execute('INSERT INTO messages(session_id,role,content) VALUES (%s,%s,%s) RETURNING *',
+                                  (session_id, 'user', question)).fetchone()
+        assistant_message = db.execute('INSERT INTO messages(session_id,role,content) VALUES (%s,%s,%s) RETURNING *',
+                                       (session_id, 'assistant', answer)).fetchone()
+        return {'user_message': user_message, 'assistant_message': assistant_message, 'ai_provider': settings.ai_provider}
+
     def public(user):
         return {key: user[key] for key in ('user_id', 'name', 'email')}
 
@@ -145,7 +174,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get('/api/health')
     def health(db: DB):
         db.execute('SELECT 1')
-        return {'status': 'ok', 'database': 'postgresql', 'ai_provider': settings.ai_provider}
+        return {'status': 'ok', 'database': 'postgresql', 'ai_provider': settings.ai_provider,
+                'ai_model': settings.gemini_model if settings.ai_provider == 'gemini' else None}
+
+    @app.get('/api/ai/status')
+    def ai_status(user: User):
+        # models.get only: verifies key/model without spending generation tokens.
+        return tutor.status()
 
     @app.post('/api/auth/register', status_code=201, dependencies=[Depends(throttle)])
     def register(data: Register, db: DB):
@@ -194,8 +229,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get('/api/sessions')
     def list_sessions(user: User, db: DB, offset: Offset = 0, limit: Limit = 100):
-        return db.execute('SELECT s.*,t.name AS topic_name FROM sessions s JOIN topics t USING(topic_id) '
-                          'WHERE user_id=%s ORDER BY started_at DESC,session_id DESC LIMIT %s OFFSET %s',
+        return db.execute('''SELECT * FROM (SELECT s.*,t.name AS topic_name,
+            (SELECT COUNT(*) FROM messages m WHERE m.session_id=s.session_id)::int AS message_count,
+            (SELECT COUNT(*) FROM questions q WHERE q.session_id=s.session_id)::int AS question_count,
+            (SELECT COUNT(*) FROM attempts a JOIN questions q USING(question_id) WHERE q.session_id=s.session_id)::int AS attempt_count,
+            GREATEST(s.started_at,
+                     (SELECT MAX(m.created_at) FROM messages m WHERE m.session_id=s.session_id),
+                     (SELECT MAX(a.submitted_at) FROM attempts a JOIN questions q USING(question_id) WHERE q.session_id=s.session_id)) AS last_activity
+            FROM sessions s JOIN topics t USING(topic_id) WHERE s.user_id=%s) x
+            ORDER BY last_activity DESC,session_id DESC LIMIT %s OFFSET %s''',
                           (user['user_id'], limit, offset)).fetchall()
 
     @app.get('/api/sessions/{session_id}')
@@ -221,21 +263,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post('/api/sessions/{session_id}/messages', status_code=201)
     def chat(session_id: int, data: MessageCreate, user: User, db: DB):
+        # Row lock serializes turns per session so user/assistant pairs never interleave.
         session = owned_session(db, user, session_id, lock=True, active=True)
-        # Bound the context sent to an external provider; original messages remain intact.
-        history = db.execute('SELECT role,content FROM (SELECT message_id,role,content FROM messages '
-                             'WHERE session_id=%s ORDER BY message_id DESC LIMIT 12) h ORDER BY message_id', (session_id,)).fetchall()
-        response = tutor.chat(session['topic_name'], history + [{'role': 'user', 'content': data.content}])
-        user_message = db.execute('INSERT INTO messages(session_id,role,content) VALUES (%s,%s,%s) RETURNING *',
-                                  (session_id, 'user', data.content)).fetchone()
-        assistant_message = db.execute('INSERT INTO messages(session_id,role,content) VALUES (%s,%s,%s) RETURNING *',
-                                       (session_id, 'assistant', response)).fetchone()
-        return {'user_message': user_message, 'assistant_message': assistant_message, 'ai_provider': settings.ai_provider}
+        spend_ai(user)
+        response = tutor.chat(session['topic_name'], context(db, session_id) + [{'role': 'user', 'content': data.content}])
+        # Inserted only after Gemini succeeded; any failure above rolls the transaction back.
+        return save_turn(db, session_id, data.content, response)
+
+    @app.post('/api/sessions/{session_id}/assist', status_code=201)
+    def assist(session_id: int, data: AssistCreate, user: User, db: DB):
+        session = owned_session(db, user, session_id, lock=True, active=True)
+        history = context(db, session_id, limit=20 if data.action == 'summary' else 16)
+        if not any(row['role'] == 'assistant' for row in history):
+            raise HTTPException(409, '먼저 질문하고 AI 설명을 받은 뒤 사용할 수 있습니다.')
+        spend_ai(user)
+        label, request, _ = ASSISTS[data.action]
+        question = f'[{label}] {request}'
+        response = tutor.assist(session['topic_name'], history + [{'role': 'user', 'content': question}], data.action)
+        return save_turn(db, session_id, question, response)
 
     @app.post('/api/sessions/{session_id}/questions', status_code=201)
     def new_question(session_id: int, user: User, db: DB):
         session = owned_session(db, user, session_id, lock=True, active=True)
-        question = tutor.question(session['topic_name'])
+        previous = [row['content'] for row in db.execute(
+            'SELECT content FROM questions WHERE session_id=%s ORDER BY question_id DESC LIMIT 10', (session_id,)).fetchall()]
+        spend_ai(user)
+        question = tutor.question(session['topic_name'], context(db, session_id, limit=10), previous)
         return db.execute('INSERT INTO questions(session_id,content,answer,explanation) VALUES (%s,%s,%s,%s) '
                           'RETURNING question_id,session_id,content',
                           (session_id, question.content, question.answer, question.explanation)).fetchone()
@@ -243,12 +296,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get('/api/sessions/{session_id}/questions')
     def questions(session_id: int, user: User, db: DB, offset: Offset = 0, limit: Limit = 100):
         owned_session(db, user, session_id)
-        return db.execute('SELECT question_id,session_id,content FROM questions WHERE session_id=%s '
-                          'ORDER BY question_id LIMIT %s OFFSET %s', (session_id, limit, offset)).fetchall()
+        rows = db.execute('SELECT q.question_id,q.session_id,q.content,q.answer,q.explanation,'
+                          'EXISTS(SELECT 1 FROM attempts a WHERE a.question_id=q.question_id) AS attempted '
+                          'FROM questions q WHERE q.session_id=%s ORDER BY q.question_id LIMIT %s OFFSET %s',
+                          (session_id, limit, offset)).fetchall()
+        for row in rows:
+            # The reference answer is revealed only after the learner has submitted once.
+            if not row.pop('attempted'):
+                del row['answer'], row['explanation']
+        return rows
 
     @app.post('/api/questions/{question_id}/attempts', status_code=201)
     def submit_answer(question_id: int, data: AnswerCreate, user: User, db: DB):
         question = owned_question(db, user, question_id, active=True)
+        spend_ai(user)
         result = tutor.grade(question, data.submitted_answer)
         attempt = db.execute('INSERT INTO attempts(question_id,submitted_answer,is_correct,ai_feedback) '
                              'VALUES (%s,%s,%s,%s) RETURNING *',
@@ -266,6 +327,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # COUNT DISTINCT avoids multiplying session counts by messages/questions/attempts.
         return db.execute('''SELECT t.topic_id,t.name AS topic_name,
             COUNT(DISTINCT s.session_id)::int AS session_count,
+            (SELECT COUNT(*) FROM messages m JOIN sessions s2 USING(session_id)
+             WHERE s2.user_id=%s AND s2.topic_id=t.topic_id AND m.role='user')::int AS message_count,
+            COUNT(DISTINCT q.question_id)::int AS question_count,
             COUNT(a.attempt_id)::int AS attempt_count,
             COUNT(a.attempt_id) FILTER (WHERE a.is_correct IS TRUE)::int AS correct_count,
             COUNT(a.attempt_id) FILTER (WHERE a.is_correct IS NULL)::int AS pending_count,
@@ -274,13 +338,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             FROM topics t LEFT JOIN sessions s ON s.topic_id=t.topic_id AND s.user_id=%s
             LEFT JOIN questions q ON q.session_id=s.session_id
             LEFT JOIN attempts a ON a.question_id=q.question_id
-            GROUP BY t.topic_id,t.name ORDER BY t.topic_id''', (user['user_id'],)).fetchall()
+            GROUP BY t.topic_id,t.name ORDER BY t.topic_id''', (user['user_id'], user['user_id'])).fetchall()
 
     @app.post('/api/experiments', status_code=201)
     def experiment(data: ExperimentCreate, user: User, db: DB):
         history = [{'role': 'user', 'content': data.question}]
-        response_a = tutor.chat('전공 학습', history, data.prompt_a)
-        response_b = tutor.chat('전공 학습', history, data.prompt_b)
+        spend_ai(user, calls=2)
+        # A and B run in parallel; if either fails nothing is saved (exception before INSERT).
+        with ThreadPoolExecutor(max_workers=2) as pool_ab:
+            future_a = pool_ab.submit(tutor.chat, '전공 학습', history, data.prompt_a)
+            future_b = pool_ab.submit(tutor.chat, '전공 학습', history, data.prompt_b)
+            response_a, response_b = future_a.result(), future_b.result()
         row = db.execute('INSERT INTO prompt_experiments(user_id,question) VALUES (%s,%s) RETURNING *',
                          (user['user_id'], data.question)).fetchone()
         results = []

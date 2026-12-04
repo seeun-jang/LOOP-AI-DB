@@ -286,7 +286,10 @@ LOOP AI는 GitHub 저장소와 연결된 Render Web Service에서 실행됩니�
 | `AI_PROVIDER` | `demo` 또는 `gemini` |
 | `GEMINI_API_KEY` | Gemini API 인증 키 |
 | `GEMINI_MODEL` | Gemini 모델 식별자 |
-| `AI_TIMEOUT_SECONDS` | AI API 응답 제한 시간 |
+| `AI_TIMEOUT_SECONDS` | AI API 응답 제한 시간(기본 60초) |
+| `GEMINI_MAX_OUTPUT_TOKENS` | 응답 최대 토큰(기본 8192, 사고 토큰 포함) |
+| `GEMINI_THINKING_LEVEL` | 선택: `MINIMAL`/`LOW`/`MEDIUM`/`HIGH` (Gemini 3 이상 모델 전용, 비우면 모델 기본값) |
+| `AI_REQUESTS_PER_MINUTE` | 회원 1명당 분당 AI 호출 수 제한(기본 12) |
 | `ACCESS_TOKEN_MINUTES` | 인증 토큰 만료 시간 |
 
 **보안상 실제 환경변수 값은 GitHub에 업로드하지 않습니다.**
@@ -323,18 +326,48 @@ GEMINI_MODEL=사용_가능한_모델_ID
 
 Gemini API를 이용하여 다음 기능을 수행합니다.
 
-- AI 개념 학습 대화
-- 학습 문제 생성
-- 의미 기반 답안 평가
-- 프롬프트 A/B 응답 생성
+- 이전 대화를 기억하는 자유 학습 대화(최근 메시지 16개 + 새 질문, 메시지당 4,000자까지 전송)
+- AI 답변 아래 학습 보조 버튼: 더 쉽게 설명하기 · 예시 보여주기 · 핵심 내용 요약하기 · 연습문제 만들기 · 이어서 질문하기
+- 대화 내용을 반영한 연습문제 생성(같은 세션의 이전 문제와 중복 방지)
+- 의미 기반 답안 채점과 오답 이유·올바른 개념 피드백
+- 프롬프트 A/B 실제 응답 생성(두 요청 병렬 실행)
 
-실제 모델 ID는 계정에서 사용할 수 있는 모델을 확인한 뒤 설정해야 합니다.
+문제 생성과 채점은 `responseMimeType=application/json` + `responseJsonSchema`로 구조화 응답을 요청하고, 서버에서 Pydantic으로 다시 검증합니다. 형식이 맞지 않으면 저장하지 않고 `[GEMINI_FORMAT]` 오류를 반환합니다.
 
-Gemini 요청 실패, 시간 초과 또는 응답 형식 오류가 발생하면 오류를 반환하고 관련 DB 작업을 롤백합니다. 데모 응답으로 자동 전환하지 않습니다.
+#### 모델 ID 확인 (근거 없이 하드코딩하지 않음)
+
+모델 ID는 코드에 고정하지 않고 `GEMINI_MODEL` 환경변수로만 지정합니다. 사용할 키로 실제 사용 가능한 모델을 공식 API(`models.list`)에서 확인하세요.
+
+```bash
+# .env 또는 환경변수의 GEMINI_API_KEY 사용, 키는 출력하지 않음
+python scripts/check_gemini.py                                  # generateContent 지원 모델 목록
+python scripts/check_gemini.py --model <모델ID>                 # 특정 모델 사용 가능 여부(무료 메타데이터 호출)
+python scripts/check_gemini.py --model <모델ID> --generate      # 실제 생성 1회(할당량 사용)
+```
+
+2026년 12월 기준 공식 모델 문서는 신규 프로젝트에 `gemini-3.8-flash` 또는 `gemini-3.5-flash-lite`를 권장하며, `gemini-2.0-flash`·`gemini-2.0-flash-lite`·`gemini-3-pro-preview` 등은 종료(Shut down)되었습니다. 종료된 ID를 쓰면 `[GEMINI_MODEL_NOT_FOUND]` 오류가 납니다. 모델 목록은 바뀌므로 위 스크립트 결과를 우선합니다.
+
+#### 오류 진단
+
+Gemini 요청이 실패하면 데모 응답으로 바꾸지 않고, 관련 DB 작업을 롤백한 뒤 원인 코드를 화면과 Render Logs에 남깁니다(키·질문 본문은 기록하지 않음).
+
+| 코드 | 의미 / 조치 |
+|---|---|
+| `GEMINI_KEY_INVALID` | 키가 틀리거나 만료됨 → `GEMINI_API_KEY` 재발급·재입력 |
+| `GEMINI_MODEL_NOT_FOUND` | 모델 ID 오타·종료 → `check_gemini.py`로 확인 후 `GEMINI_MODEL` 수정 |
+| `GEMINI_PERMISSION` | 키 프로젝트에서 API 비활성·키 제한 |
+| `GEMINI_QUOTA` | 분당 요청·무료 할당량 초과 → 잠시 후 재시도 |
+| `GEMINI_BAD_REQUEST` | 요청 설정 거부(예: 2.5 모델에 `GEMINI_THINKING_LEVEL` 지정) |
+| `GEMINI_TRUNCATED` | 출력 한도 도달 → `GEMINI_MAX_OUTPUT_TOKENS` 증가 또는 사고 수준 낮춤 |
+| `GEMINI_BLOCKED` | 안전 정책 등으로 응답 중단 |
+| `AI_TIMEOUT` | `AI_TIMEOUT_SECONDS` 초과 |
+| `GEMINI_FORMAT` | 문제·채점 JSON 형식 불일치 |
+
+로그인 후 화면 오른쪽 위 배지가 `/api/ai/status`(모델 메타데이터 조회, 생성 비용 없음)로 키·모델을 확인해 `Gemini 설정 확인 필요`를 표시합니다.
 
 프롬프트 A/B 실험은 두 응답이 모두 성공한 경우에만 실험 1건과 결과 2건을 저장하도록 설계했습니다.
 
-대화 문맥은 최근 메시지 12개와 새로운 질문을 기준으로 구성하며, 기존 DB 기록은 보존합니다.
+비용 관리를 위해 회원 1명당 분당 AI 호출 수(`AI_REQUESTS_PER_MINUTE`)를 제한하고, 전송 문맥 길이와 출력 토큰을 제한합니다. 이 제한은 단일 서버 프로세스 메모리 기준입니다.
 
 Gemini 모드에서는 질문과 필요한 대화 문맥이 외부 Gemini API로 전송되므로 실제 개인정보나 기밀자료를 입력하지 않아야 합니다.
 
@@ -475,7 +508,8 @@ LOOP AI는 다음 보안 요소를 적용하도록 설계했습니다.
 | 포트 5433 사용 중 | `POSTGRES_PORT`, `DATABASE_URL` 설정 확인 |
 | DB 인증 실패 | 현재 DB 계정 및 비밀번호 일치 여부 확인 |
 | 테이블 없음 | SQL 스키마 생성 여부 확인 |
-| AI 응답 502 | Gemini API 키, 모델 권한, 할당량 확인 |
+| AI 응답 502/504 | 화면의 `[코드]`와 8장 오류 진단 표 확인, Render Logs의 `Gemini failure` 줄 확인 |
+| 화면에 `데모 모드` 표시 | Render 환경변수 `AI_PROVIDER=gemini` 설정 후 재배포 |
 
 기존 Docker 데이터 볼륨에 저장된 DB 비밀번호는 `.env` 파일만 변경한다고 자동으로 변경되지 않습니다.
 

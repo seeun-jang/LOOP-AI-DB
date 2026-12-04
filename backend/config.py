@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +15,30 @@ class Settings(BaseSettings):
     ai_provider: Literal['demo', 'gemini'] = 'demo'
     gemini_api_key: str = ''
     gemini_model: str = ''
-    ai_timeout_seconds: int = Field(default=30, ge=1, le=120)
+    ai_timeout_seconds: int = Field(default=60, ge=1, le=120)
+    # Thinking tokens count toward this limit on thinking models, so keep headroom.
+    gemini_max_output_tokens: int = Field(default=8192, ge=256, le=65536)
+    # Optional: MINIMAL/LOW/MEDIUM/HIGH for Gemini 3+ models only; empty uses the model default.
+    gemini_thinking_level: Literal['', 'MINIMAL', 'LOW', 'MEDIUM', 'HIGH'] = ''
+    # Per-user AI calls per minute; bounds cost if a client loops or a user double-clicks.
+    ai_requests_per_minute: int = Field(default=12, ge=1, le=120)
+
+    @field_validator('gemini_api_key', 'gemini_model', mode='before')
+    @classmethod
+    def strip_copy_paste_whitespace(cls, value):
+        # Render dashboard copy/paste often adds a trailing newline or space.
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator('gemini_model')
+    @classmethod
+    def bare_model_id(cls, value: str) -> str:
+        # Accept both "gemini-…" and the API resource name "models/gemini-…".
+        return value.removeprefix('models/')
+
+    @field_validator('gemini_thinking_level', mode='before')
+    @classmethod
+    def upper_level(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
 
     @model_validator(mode='after')
     def valid_configuration(self):

@@ -86,6 +86,16 @@ def test_learning_workflow_ownership_and_cascades(environment, accounts):
     messages = client.get(f'{root}/messages', headers=one).json()
     assert [row['role'] for row in messages] == ['user','assistant']
     assert '<script>' in messages[0]['content']  # preserved data; browser uses textContent.
+    # Learning assist buttons: owner only, valid actions only, stored as a normal turn pair.
+    assert client.post(f'{root}/assist', headers=two, json={'action':'easier'}).status_code == 404
+    assert client.post(f'{root}/assist', headers=one, json={'action':'delete_everything'}).status_code == 422
+    assisted = client.post(f'{root}/assist', headers=one, json={'action':'easier'})
+    assert assisted.status_code == 201, assisted.text
+    assert assisted.json()['user_message']['content'].startswith('[더 쉽게 설명하기]')
+    assert assisted.json()['assistant_message']['content'].startswith('[데모')
+    assert len(client.get(f'{root}/messages', headers=one).json()) == 4
+    listed = next(row for row in client.get('/api/sessions', headers=one).json() if row['session_id'] == sid)
+    assert listed['message_count'] == 4 and listed['question_count'] == 0 and listed['last_activity']
     question = client.post(f'{root}/questions', headers=one).json(); qid = question['question_id']
     assert 'answer' not in question
     assert 'answer' not in client.get(f'{root}/questions', headers=one).json()[0]
@@ -98,15 +108,19 @@ def test_learning_workflow_ownership_and_cascades(environment, accounts):
     assert not wrong.json()['is_correct'] and right.json()['is_correct']
     assert right.json()['answer'] == '기본키' and right.json()['ai_feedback']
     assert len(client.get(attempt_path, headers=one).json()) == 2
+    revealed = client.get(f'{root}/questions', headers=one).json()[0]
+    assert revealed['answer'] == '기본키' and revealed['explanation']  # shown only after a submission
     # A second session with no attempt must still count exactly once.
     second = client.post('/api/sessions', headers=one, json={'topic_id':1,'title':'다음 학습'}).json()['session_id']
     stats = client.get('/api/stats', headers=one).json()
     assert stats[0]['session_count'] == 2 and stats[0]['attempt_count'] == 2 and stats[0]['accuracy'] == 50
+    assert stats[0]['message_count'] == 2 and stats[0]['question_count'] == 1
     assert stats[1]['accuracy'] is None
     assert all(row['session_count'] == 0 for row in client.get('/api/stats', headers=two).json())
     assert client.patch(root, headers=one, json={'title':'수정된 제목','status':'completed'}).status_code == 200
     assert client.get(root, headers=one).json()['title'] == '수정된 제목'
     assert client.post(f'{root}/messages', headers=one, json={'content':'계속'}).status_code == 409
+    assert client.post(f'{root}/assist', headers=one, json={'action':'summary'}).status_code == 409
     assert client.post(attempt_path, headers=one, json={'submitted_answer':'기본키'}).status_code == 409
     assert client.delete(root, headers=one).status_code == 204
     assert client.get(root, headers=one).status_code == 404
@@ -241,3 +255,49 @@ def test_gemini_http_contract_and_sanitized_failures(environment, monkeypatch):
     monkeypatch.setattr('backend.ai.httpx.Client', lambda **kwargs: original_client(transport=httpx.MockTransport(quota),**kwargs))
     with pytest.raises(HTTPException) as error: tutor.chat('Python',[{'role':'user','content':'질문'}])
     assert error.value.status_code == 502 and 'test-key' not in str(error.value.detail)
+
+
+def test_assist_requires_an_ai_explanation_first(environment, accounts):
+    client, _, _ = environment; one, _ = accounts
+    sid = client.post('/api/sessions', headers=one, json={'topic_id':1,'title':'빈 세션'}).json()['session_id']
+    assert client.post(f'/api/sessions/{sid}/assist', headers=one, json={'action':'example'}).status_code == 409
+    assert client.get(f'/api/sessions/{sid}/messages', headers=one).json() == []
+    assert client.get('/api/ai/status').status_code == 401
+    assert client.get('/api/ai/status', headers=one).json()['provider'] == 'demo'
+    client.delete(f'/api/sessions/{sid}', headers=one)
+
+
+def test_gemini_mode_end_to_end_with_mocked_provider(environment, monkeypatch):
+    _, _, url = environment
+    settings = Settings(database_url=url, ai_provider='gemini', gemini_api_key='test-key-not-a-real-secret',
+                        gemini_model='test-model', ai_requests_per_minute=5)
+    sent = []
+    def provider(request):
+        body = json.loads(request.content); sent.append(body)
+        if 'responseJsonSchema' in body['generationConfig']:
+            schema = body['generationConfig']['responseJsonSchema']['properties']
+            text = ('{"is_correct": true, "feedback": "의미가 같습니다."}' if 'is_correct' in schema
+                    else '{"content":"2NF가 제거하는 종속은?","answer":"부분 함수 종속","explanation":"2NF 정의"}')
+        else:
+            text = f'답변 {len(sent)}'
+        return httpx.Response(200, json={'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':text}]}}]})
+    original_client = httpx.Client
+    monkeypatch.setattr('backend.ai.httpx.Client', lambda **kwargs: original_client(transport=httpx.MockTransport(provider), **kwargs))
+    with TestClient(create_app(settings)) as client:
+        assert client.get('/api/health').json()['ai_model'] == 'test-model'
+        token = client.post('/api/auth/register', json={'user_id':'gemini_user','password':'TestPassword2026!','name':'g','email':'g@example.com'}).json()['access_token']
+        headers = {'Authorization': 'Bearer ' + token}
+        sid = client.post('/api/sessions', headers=headers, json={'topic_id':1,'title':'정규화'}).json()['session_id']
+        assert client.post(f'/api/sessions/{sid}/messages', headers=headers, json={'content':'정규화가 뭐야?'}).json()['assistant_message']['content'] == '답변 1'
+        assert client.post(f'/api/sessions/{sid}/assist', headers=headers, json={'action':'easier'}).status_code == 201
+        # The follow-up request carries the previous question and answer (context is kept).
+        assert [part['parts'][0]['text'] for part in sent[1]['contents']][:2] == ['정규화가 뭐야?', '답변 1']
+        question = client.post(f'/api/sessions/{sid}/questions', headers=headers).json()
+        assert '정규화가 뭐야?' in sent[2]['contents'][0]['parts'][0]['text']
+        attempt = client.post(f'/api/questions/{question["question_id"]}/attempts', headers=headers, json={'submitted_answer':'partial dependency'})
+        assert attempt.status_code == 201 and attempt.json()['is_correct'] is True
+        assert client.post(f'/api/sessions/{sid}/messages', headers=headers, json={'content':'다섯 번째'}).status_code == 201
+        limited = client.post(f'/api/sessions/{sid}/messages', headers=headers, json={'content':'여섯 번째'})
+        assert limited.status_code == 429 and len(sent) == 5
+        assert len(client.get(f'/api/sessions/{sid}/messages', headers=headers).json()) == 6
+        client.request('DELETE', '/api/users/me', headers=headers, json={'password':'TestPassword2026!'})

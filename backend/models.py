@@ -53,6 +53,10 @@ class MessageCreate(Input):
     content: Text
 
 
+class AssistCreate(Input):
+    action: Literal['easier', 'example', 'summary', 'next']
+
+
 class AnswerCreate(Input):
     submitted_answer: Text
 

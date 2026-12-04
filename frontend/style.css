@@ -1312,7 +1312,7 @@ label{
 }
 .summary-grid{
   display:grid;
-  grid-template-columns:repeat(3,1fr);
+  grid-template-columns:repeat(4,1fr);
   gap:20px;
   margin:26px 0
 }
@@ -1845,5 +1845,176 @@ dialog label{
   *,*:before,*:after{
     transition:none!important;
     scroll-behavior:auto!important
+  }
+}
+
+/* LOOP AI 2.0 learning flow: assist actions, generation states, safe Markdown */
+.mode-badge.warn{
+  color:var(--red);
+  border-color:#e5cfcf;
+  background:#fbf6f6
+}
+.mode-badge.warn:before{
+  color:var(--red)
+}
+.message-content.rich{
+  white-space:normal;
+  max-width:100%
+}
+.rich p{
+  margin:0 0 10px
+}
+.rich p:last-child,.rich ul:last-child,.rich ol:last-child,.rich pre:last-child{
+  margin-bottom:0
+}
+.rich ul,.rich ol{
+  margin:0 0 10px;
+  padding-left:20px
+}
+.rich li{
+  margin:2px 0
+}
+.rich .md-heading{
+  display:block;
+  margin:12px 0 6px;
+  color:#222
+}
+.rich code{
+  font-family:Consolas,"SFMono-Regular",monospace;
+  font-size:11px;
+  background:#ececec;
+  border-radius:4px;
+  padding:1px 5px
+}
+.rich pre{
+  margin:8px 0 12px;
+  background:#1c1c1c;
+  color:#f2f2f2;
+  border-radius:8px;
+  padding:12px 14px;
+  overflow:auto;
+  line-height:1.6
+}
+.rich pre code{
+  background:none;
+  color:inherit;
+  padding:0;
+  white-space:pre
+}
+.result-text.rich{
+  white-space:normal
+}
+.assist-bar{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  margin-top:10px
+}
+.chip{
+  border:1px solid #d8d8d8;
+  background:#fff;
+  color:#333;
+  border-radius:20px;
+  font-size:10px;
+  padding:6px 11px
+}
+.chip:hover:not(:disabled){
+  border-color:#222;
+  background:#222;
+  color:#fff
+}
+.message.pending{
+  opacity:.65
+}
+.typing{
+  align-self:start;
+  font-size:11px;
+  color:#777;
+  border:1px dashed #d5d5d5;
+  border-radius:12px;
+  padding:10px 14px
+}
+.typing:before{
+  content:'';
+  display:inline-block;
+  width:7px;
+  height:7px;
+  margin-right:8px;
+  border-radius:50%;
+  background:#333;
+  animation:loop-pulse 1s ease-in-out infinite
+}
+@keyframes loop-pulse{
+  50%{opacity:.2}
+}
+.chat-error{
+  align-self:stretch;
+  white-space:pre-line;
+  font-size:11px;
+  line-height:1.8;
+  color:var(--red);
+  border:1px solid #ecd6d6;
+  background:#fbf6f6;
+  border-radius:10px;
+  padding:11px 14px
+}
+.inactive-note{
+  margin:0;
+  padding:10px 22px 0;
+  font-size:10px;
+  color:#8b7260;
+  background:#f7f7f7
+}
+.answer-form textarea{
+  font-size:11px;
+  padding:9px 10px;
+  margin-top:3px;
+  resize:vertical
+}
+.attempt p.feedback{
+  color:#555
+}
+.reveal{
+  margin-top:12px;
+  font-size:10px;
+  color:#555;
+  line-height:1.8
+}
+.reveal summary{
+  cursor:pointer;
+  color:#333
+}
+.reveal p{
+  margin:6px 0 0;
+  white-space:pre-wrap
+}
+.question-card .text-button{
+  margin-top:12px;
+  font-size:10px
+}
+.result-card .source{
+  margin-left:auto;
+  font-size:9px
+}
+.result-card .source.demo{
+  color:var(--red)
+}
+.session-row .icon-button{
+  flex:none
+}
+@media(max-width:780px){
+  .summary-grid{
+    grid-template-columns:repeat(2,1fr)
+  }
+  .session-row{
+    flex-wrap:wrap
+  }
+  .session-open{
+    flex-basis:100%
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  .typing:before{
+    animation:none
   }
 }
