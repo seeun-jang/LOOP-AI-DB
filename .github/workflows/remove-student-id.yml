@@ -58,7 +58,7 @@ jobs:
                       if ID in txt or ID in meta:
                           bad.append(p)
                       if new != p:
-                          subprocess.run(["git", "rm", "-q", p], check=True)
+                          subprocess.run(["git", "rm", "-q", "-f", p], check=True)
                       os.replace(tmp, new)
                       print("pdf", p, "->", new, "redacted", n, "meta", mdchg)
                   elif fn.lower().endswith(".md"):
