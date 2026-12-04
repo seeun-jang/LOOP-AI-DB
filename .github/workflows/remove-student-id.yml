@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: restore original
+        run: git checkout 0e7e52d -- .
       - run: pip install pymupdf
       - name: redact
         shell: python
@@ -27,10 +31,10 @@ jobs:
                       for page in d:
                           hits = page.search_for(ID)
                           for r in hits:
-                              page.add_redact_annot(r, fill=(1, 1, 1))
+                              page.add_redact_annot(r, fill=False)
                               n += 1
                           if hits:
-                              page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+                              page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
                       md = d.metadata or {}
                       newmd = {k: md.get(k) or "" for k in KEYS}
                       mdchg = False
